@@ -80,24 +80,24 @@ function CodeBlock({ value, language, numbered }: { value: string; language: str
   );
 }
 
-function TableBlock({ block, config }: { block: Extract<Block, { kind: 'table' }>; config: LayoutConfig }) {
+function TableBlock({ block, config, mode = 'normal' }: { block: Extract<Block, { kind: 'table' }>; config: LayoutConfig; mode?: 'normal' | 'compact' }) {
   const [header, ...body] = block.rows;
   const tableStyle = { '--table-font-size': `${config.tableFontSize}px` } as unknown as Record<string, string>;
   return (
-    <figure class="table-card">
-      <div class="table-frame" style={tableStyle}>
+    <figure class={`table-card table-mode-${mode}`} data-table-mode={mode}>
+      <div class="table-frame" style={tableStyle} data-table-frame>
         <table>
           <thead>
-            <tr>{(header ?? []).map((cell, index) => <th key={index} style={{ textAlign: block.align[index] ?? 'left' }}><InlineContent nodes={cell} /></th>)}</tr>
+            <tr data-table-header>{(header ?? []).map((cell, index) => <th key={index} style={{ textAlign: block.align[index] ?? 'left' }}><InlineContent nodes={cell} /></th>)}</tr>
           </thead>
           <tbody>
             {body.map((row, rowIndex) => (
-              <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex} class={`table-cell-align-${block.align[cellIndex] ?? 'left'}`} style={{ textAlign: block.align[cellIndex] ?? 'left' }}><InlineContent nodes={cell} /></td>)}</tr>
+              <tr key={rowIndex} data-table-row={rowIndex} data-row-continuation={block.continuedRows?.[rowIndex] ? 'true' : undefined}>{row.map((cell, cellIndex) => <td key={cellIndex} class={`table-cell-align-${block.align[cellIndex] ?? 'left'}`} style={{ textAlign: block.align[cellIndex] ?? 'left' }}>{cellIndex === 0 && block.continuedRows?.[rowIndex] && <span class="table-row-continuation">续</span>}<InlineContent nodes={cell} /></td>)}</tr>
             ))}
           </tbody>
         </table>
       </div>
-      {block.caption && <figcaption>{block.caption}</figcaption>}
+      {block.caption && <figcaption data-table-caption>{block.caption}</figcaption>}
     </figure>
   );
 }
@@ -139,7 +139,7 @@ const EMPTY_IMAGE_RESOURCES: ImageResourceIndex = {
   ambiguousPaths: new Set<string>(),
 };
 
-export function BlockView({ block, config, resources = EMPTY_IMAGE_RESOURCES, nested = false }: { block: Block; config: LayoutConfig; resources?: ImageResourceIndex; nested?: boolean }) {
+export function BlockView({ block, config, resources = EMPTY_IMAGE_RESOURCES, nested = false, tableMode = 'normal' }: { block: Block; config: LayoutConfig; resources?: ImageResourceIndex; nested?: boolean; tableMode?: 'normal' | 'compact' }) {
   const content = (() => {
     switch (block.kind) {
       case 'heading': {
@@ -161,12 +161,12 @@ export function BlockView({ block, config, resources = EMPTY_IMAGE_RESOURCES, ne
       case 'image':
         return <ImageBlock block={block} resources={resources} />;
       case 'table':
-        return <TableBlock block={block} config={config} />;
+        return <TableBlock block={block} config={config} mode={tableMode} />;
       case 'thematicBreak':
         return <hr />;
       case 'pageBreak':
         return null;
     }
   })();
-  return <div class={`content-block block-${block.kind}${nested ? ' is-nested' : ''}`}>{content}</div>;
+  return <div class={`content-block block-${block.kind}${nested ? ' is-nested' : ''}`} data-block-kind={block.kind} data-source-id={block.id}>{content}</div>;
 }

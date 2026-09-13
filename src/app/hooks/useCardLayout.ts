@@ -1,10 +1,14 @@
-import { useCallback, useMemo, useState } from "preact/hooks";
-import type { LayoutConfig, PageCover } from "../../domain/document";
+import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
+import type { BlockMeasurements, LayoutConfig, PageCover } from "../../domain/document";
 import { createPagePlan } from "../../layout/paginate";
 import { parseMarkdown } from "../../parser/parse-markdown";
 
 function filenameStem(filename: string): string {
   return filename.replace(/\.[^./\\]+$/, "").trim();
+}
+
+export function measurementFingerprint(measurements: BlockMeasurements): string {
+  return JSON.stringify(measurements, (_key, value) => typeof value === "number" ? Math.round(value * 10) / 10 : value);
 }
 
 /** Keeps parsing, hidden measurement, and visible pagination on one plan. */
@@ -19,7 +23,11 @@ export function useCardLayout({
   titleOverride: string;
   sourceFileName: string;
 }) {
-  const [measurements, setMeasurements] = useState<Record<string, number>>({});
+  const [measurementSnapshot, setMeasurementSnapshot] = useState<{ key: string; value: BlockMeasurements }>({
+    key: "",
+    value: { blocks: {}, continuationLabelHeight: 0 },
+  });
+  const [suppressedCompactTableIds, setSuppressedCompactTableIds] = useState<Set<string>>(new Set());
   const article = useMemo(() => parseMarkdown(markdown), [markdown]);
   const inferredTitle =
     article.title.trim() || filenameStem(sourceFileName) || "未命名笔记";
@@ -42,23 +50,30 @@ export function useCardLayout({
           },
     [articleName, config.coverKicker, config.coverMode, config.coverSubtitle],
   );
-  const pagePlan = useMemo(
-    () => createPagePlan(article, config, measurements, cover),
-    [article, config, measurements, cover],
+  const layoutKey = useMemo(
+    () => `${markdown}\u0000${titleOverride}\u0000${sourceFileName}\u0000${JSON.stringify(config)}\u0000${cover?.title ?? ""}`,
+    [config, cover?.title, markdown, sourceFileName, titleOverride],
   );
-  const acceptMeasure = useCallback((next: Record<string, number>) => {
-    setMeasurements((previous) => {
-      const previousKeys = Object.keys(previous);
-      const nextKeys = Object.keys(next);
-      if (
-        previousKeys.length === nextKeys.length &&
-        nextKeys.every((key) => Math.abs((previous[key] ?? 0) - next[key]) < 1)
-      )
-        return previous;
-      return next;
+  const layoutReady = measurementSnapshot.key === layoutKey;
+  const pagePlan = useMemo(
+    () => createPagePlan(article, config, layoutReady ? measurementSnapshot.value : {}, cover, suppressedCompactTableIds),
+    [article, config, cover, layoutReady, measurementSnapshot.value, suppressedCompactTableIds],
+  );
+  const acceptMeasure = useCallback((next: BlockMeasurements) => {
+    const fingerprint = measurementFingerprint(next);
+    setMeasurementSnapshot((previous) => {
+      const previousFingerprint = measurementFingerprint(previous.value);
+      if (previous.key === layoutKey && previousFingerprint === fingerprint) return previous;
+      return { key: layoutKey, value: next };
     });
+  }, [layoutKey]);
+  const invalidateLayout = useCallback(() => setMeasurementSnapshot({ key: "", value: { blocks: {}, continuationLabelHeight: 0 } }), []);
+  const undoTableCompact = useCallback((blockId: string) => {
+    setSuppressedCompactTableIds((previous) => new Set(previous).add(blockId));
   }, []);
-  const invalidateLayout = useCallback(() => setMeasurements({}), []);
+  useEffect(() => {
+    setSuppressedCompactTableIds(new Set());
+  }, [markdown, config.cardTheme, config.ratio, config.tableFontSize]);
 
   return {
     acceptMeasure,
@@ -67,7 +82,9 @@ export function useCardLayout({
     cover,
     inferredTitle,
     invalidateLayout,
+    layoutReady,
     pagePlan,
     titleSource,
+    undoTableCompact,
   };
 }

@@ -16,7 +16,7 @@ export type Block =
   | { id: string; kind: 'code'; value: string; language: string }
   | { id: string; kind: 'math'; value: string }
   | { id: string; kind: 'image'; url: string; alt: string; caption?: string }
-  | { id: string; kind: 'table'; align: Array<'left' | 'center' | 'right' | null>; rows: Inline[][][]; caption?: string }
+  | { id: string; kind: 'table'; align: Array<'left' | 'center' | 'right' | null>; rows: Inline[][][]; caption?: string; continuedRows?: boolean[] }
   | { id: string; kind: 'thematicBreak' }
   | { id: string; kind: 'pageBreak' };
 
@@ -135,6 +135,40 @@ export interface PageFragment {
   block: Block;
   beforeSpacing?: number;
   continuation?: { index: number; total: number; label: string };
+  tableLayout?: {
+    mode: 'normal' | 'compact';
+    measuredHeight: number;
+    sourceRowIndices: number[];
+  };
+}
+
+export interface TableVariantMeasurement {
+  outerHeight: number;
+  headerHeight: number;
+  rowHeights: number[];
+  frameExtraHeight: number;
+  captionHeight: number;
+}
+
+export interface BlockMeasurement {
+  outerHeight: number;
+  table?: {
+    normal: TableVariantMeasurement;
+    compact: TableVariantMeasurement;
+  };
+}
+
+export interface BlockMeasurements {
+  blocks: Record<string, BlockMeasurement>;
+  continuationLabelHeight: number;
+}
+
+export interface AutoLayoutOptimization {
+  id: string;
+  blockId: string;
+  kind: 'table-split' | 'table-compact' | 'table-row-continuation';
+  message: string;
+  reversible: boolean;
 }
 
 export interface PagePlanPage {
@@ -149,4 +183,5 @@ export interface PagePlanPage {
 export interface PagePlan {
   pages: PagePlanPage[];
   diagnostics: Diagnostic[];
+  optimizations: AutoLayoutOptimization[];
 }

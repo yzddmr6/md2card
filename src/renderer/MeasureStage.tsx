@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'preact/hooks';
-import type { ArticleDocument, LayoutConfig, PageCover } from '../domain/document';
+import type { ArticleDocument, BlockMeasurements, LayoutConfig, PageCover, TableVariantMeasurement } from '../domain/document';
 import type { ImageResourceIndex } from '../resources/image-resources';
 import { cardContentWidth, cardStyle } from './card-style';
 import { CardCover } from './CardCover';
@@ -10,7 +10,7 @@ export function MeasureStage({ article, config, cover, resources, onMeasure }: {
   config: LayoutConfig;
   cover?: PageCover;
   resources?: ImageResourceIndex;
-  onMeasure: (measurements: Record<string, number>) => void;
+  onMeasure: (measurements: BlockMeasurements) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -23,11 +23,42 @@ export function MeasureStage({ article, config, cover, resources, onMeasure }: {
       }));
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       if (cancelled || !stageRef.current) return;
-      const next: Record<string, number> = {};
-      stageRef.current.querySelectorAll<HTMLElement>('[data-measure-id]').forEach((element) => {
+      const next: BlockMeasurements = { blocks: {}, continuationLabelHeight: 0 };
+      const outerHeight = (element: HTMLElement) => {
         const computed = getComputedStyle(element);
-        next[element.dataset.measureId ?? ''] = element.getBoundingClientRect().height + Number.parseFloat(computed.marginBottom || '0');
+        return element.getBoundingClientRect().height
+          + Number.parseFloat(computed.marginTop || '0')
+          + Number.parseFloat(computed.marginBottom || '0');
+      };
+      const tableMeasurement = (element: HTMLElement): TableVariantMeasurement | undefined => {
+        const frame = element.querySelector<HTMLElement>('[data-table-frame]');
+        const header = element.querySelector<HTMLElement>('[data-table-header]');
+        if (!frame || !header) return undefined;
+        const rowHeights = Array.from(element.querySelectorAll<HTMLElement>('[data-table-row]')).map((row) => row.getBoundingClientRect().height);
+        const frameHeight = frame.getBoundingClientRect().height;
+        const headerHeight = header.getBoundingClientRect().height;
+        const measuredOuterHeight = outerHeight(element);
+        const captionHeight = Math.max(0, measuredOuterHeight - frameHeight);
+        return {
+          outerHeight: measuredOuterHeight,
+          headerHeight,
+          rowHeights,
+          frameExtraHeight: Math.max(0, frameHeight - headerHeight - rowHeights.reduce((sum, height) => sum + height, 0)),
+          captionHeight,
+        };
+      };
+      stageRef.current.querySelectorAll<HTMLElement>('[data-measure-id]').forEach((element) => {
+        const id = element.dataset.measureId ?? '';
+        const measurement = { outerHeight: outerHeight(element) };
+        const normalTable = tableMeasurement(element);
+        const compactElement = stageRef.current?.querySelector<HTMLElement>(`[data-measure-compact-id="${CSS.escape(id)}"]`);
+        const compactTable = compactElement ? tableMeasurement(compactElement) : undefined;
+        next.blocks[id] = normalTable && compactTable
+          ? { ...measurement, table: { normal: normalTable, compact: compactTable } }
+          : measurement;
       });
+      const continuation = stageRef.current.querySelector<HTMLElement>('[data-measure-continuation]');
+      if (continuation) next.continuationLabelHeight = outerHeight(continuation);
       onMeasure(next);
     };
     void collect();
@@ -42,6 +73,12 @@ export function MeasureStage({ article, config, cover, resources, onMeasure }: {
           <BlockView block={block} config={config} resources={resources} />
         </div>
       ))}
+      {article.blocks.filter((block) => block.kind === 'table').map((block) => (
+        <div key={`${block.id}-compact`} data-measure-compact-id={block.id} class="measure-block measure-compact-table">
+          <BlockView block={block} config={config} resources={resources} tableMode="compact" />
+        </div>
+      ))}
+      <div class="continuation-label measure-continuation-label" data-measure-continuation>表格续 88/88</div>
     </aside>
   );
 }

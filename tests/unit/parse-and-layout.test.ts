@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CONFIG, DENSITY_PRESETS } from '../../src/domain/document';
+import { DEFAULT_CONFIG, DENSITY_PRESETS, type BlockMeasurements } from '../../src/domain/document';
 import { STARTER_MARKDOWN } from '../../src/data/starter-markdown';
 import { createPagePlan } from '../../src/layout/paginate';
-import { parseMarkdown } from '../../src/parser/parse-markdown';
+import { inlineText, parseMarkdown } from '../../src/parser/parse-markdown';
+import { measurementFingerprint } from '../../src/app/hooks/useCardLayout';
 import {
   articleImageUrls,
   buildImageResourceIndex,
@@ -17,6 +18,7 @@ const completeExample = readFileSync(
   resolve(import.meta.dirname, '../../examples/Md2Card Example.md'),
   'utf8',
 );
+const tableOverflowFixture = readFileSync(resolve(import.meta.dirname, '../fixtures/table-overflow.md'), 'utf8');
 
 describe('技术 Markdown 解析', () => {
   it('新文章默认使用 macOS 浅色代码块外观', () => {
@@ -230,6 +232,88 @@ describe('技术 Markdown 解析', () => {
     expect(plan.pages[0]).toMatchObject({ index: 0, cover, fragments: [] });
     expect(plan.pages[1].index).toBe(1);
     expect(plan.pages[1].fragments).not.toHaveLength(0);
+  });
+
+  it('按真实不等高行拆分表格，并只在最后片段保留表注', () => {
+    const article = parseMarkdown(tableOverflowFixture);
+    const table = article.blocks.find((block) => block.kind === 'table');
+    if (!table || table.kind !== 'table') throw new Error('测试前提：应解析出表格');
+    const rowHeights = [92, 176, 118, 205, 96, 184, 122, 198, 164, 92, 118];
+    const variant = { outerHeight: 1_240, headerHeight: 72, rowHeights, frameExtraHeight: 2, captionHeight: 46 };
+    const measurements: BlockMeasurements = {
+      blocks: { [table.id]: { outerHeight: variant.outerHeight, table: { normal: variant, compact: { ...variant, outerHeight: 900, rowHeights: rowHeights.map((height) => height * .72) } } } },
+      continuationLabelHeight: 36,
+    };
+    const plan = createPagePlan(article, DEFAULT_CONFIG, measurements);
+    const fragments = plan.pages.flatMap((page) => page.fragments).filter((fragment) => fragment.block.kind === 'table');
+    expect(fragments.length).toBeGreaterThan(1);
+    expect(fragments.every((fragment) => (fragment.tableLayout?.measuredHeight ?? Infinity) < 1_230)).toBe(true);
+    expect(fragments.slice(0, -1).every((fragment) => fragment.block.kind === 'table' && !fragment.block.caption)).toBe(true);
+    expect(fragments.at(-1)?.block).toMatchObject({ kind: 'table', caption: '表 1：首次启动阶段使用的公开项目与工具。' });
+    expect(plan.optimizations.some((item) => item.kind === 'table-split')).toBe(true);
+  });
+
+  it.each([
+    ['minimal', 20], ['minimal', 25], ['editorial', 23], ['notebook', 23], ['research', 23],
+  ] as const)('在 %s 主题和 %dpx 表格字号下保持真实行高分页', (cardTheme, tableFontSize) => {
+    const article = parseMarkdown(tableOverflowFixture);
+    const table = article.blocks.find((block) => block.kind === 'table');
+    if (!table || table.kind !== 'table') throw new Error('测试前提：应解析出表格');
+    const factor = tableFontSize / 23;
+    const rowHeights = [92, 176, 118, 205, 96, 184, 122, 198, 164, 92, 118].map((height) => height * factor);
+    const variant = { outerHeight: 72 + rowHeights.reduce((sum, height) => sum + height, 0) + 48, headerHeight: 72, rowHeights, frameExtraHeight: 2, captionHeight: 46 };
+    const measurements: BlockMeasurements = { blocks: { [table.id]: { outerHeight: variant.outerHeight, table: { normal: variant, compact: { ...variant, outerHeight: variant.outerHeight * .72, rowHeights: rowHeights.map((height) => height * .72) } } } }, continuationLabelHeight: 36 };
+    const plan = createPagePlan(article, { ...DEFAULT_CONFIG, cardTheme, tableFontSize }, measurements);
+    const fragments = plan.pages.flatMap((page) => page.fragments).filter((fragment) => fragment.block.kind === 'table');
+    expect(fragments.every((fragment) => (fragment.tableLayout?.measuredHeight ?? Infinity) < 1_230)).toBe(true);
+    expect(fragments.every((fragment) => fragment.block.kind === 'table' && fragment.block.rows[0][0].length > 0)).toBe(true);
+  });
+
+  it('只对单行超高的目标表格启用 18px 紧凑布局', () => {
+    const article = parseMarkdown('# 表格\n\n| 名称 | 说明 |\n| --- | --- |\n| A | 很长的内容 |');
+    const table = article.blocks.find((block) => block.kind === 'table');
+    if (!table || table.kind !== 'table') throw new Error('测试前提：应解析出表格');
+    const measurements: BlockMeasurements = {
+      blocks: { [table.id]: { outerHeight: 1_420, table: {
+        normal: { outerHeight: 1_420, headerHeight: 70, rowHeights: [1_260], frameExtraHeight: 2, captionHeight: 0 },
+        compact: { outerHeight: 900, headerHeight: 54, rowHeights: [842], frameExtraHeight: 2, captionHeight: 0 },
+      } } },
+      continuationLabelHeight: 36,
+    };
+    const configBefore = { ...DEFAULT_CONFIG };
+    const plan = createPagePlan(article, DEFAULT_CONFIG, measurements);
+    const fragment = plan.pages.flatMap((page) => page.fragments).find((item) => item.block.kind === 'table');
+    expect(fragment?.tableLayout?.mode).toBe('compact');
+    expect(plan.optimizations.some((item) => item.kind === 'table-compact' && item.reversible)).toBe(true);
+    expect(DEFAULT_CONFIG).toEqual(configBefore);
+  });
+
+  it('将紧凑后仍超高的单元格无损续行并保留 Inline 顺序', () => {
+    const value = `前缀 ${'很长的强调内容'.repeat(180)} 结尾`;
+    const article = parseMarkdown(`# 表格\n\n| 名称 | 说明 |\n| --- | --- |\n| A | **${value}** |`);
+    const table = article.blocks.find((block) => block.kind === 'table');
+    if (!table || table.kind !== 'table') throw new Error('测试前提：应解析出表格');
+    const measurements: BlockMeasurements = {
+      blocks: { [table.id]: { outerHeight: 3_200, table: {
+        normal: { outerHeight: 3_200, headerHeight: 70, rowHeights: [3_120], frameExtraHeight: 2, captionHeight: 0 },
+        compact: { outerHeight: 2_300, headerHeight: 54, rowHeights: [2_240], frameExtraHeight: 2, captionHeight: 0 },
+      } } },
+      continuationLabelHeight: 36,
+    };
+    const plan = createPagePlan(article, DEFAULT_CONFIG, measurements);
+    const continuedRows = plan.pages.flatMap((page) => page.fragments)
+      .filter((fragment) => fragment.block.kind === 'table')
+      .flatMap((fragment) => fragment.block.kind === 'table' ? fragment.block.rows.slice(1) : []);
+    const reconstructed = continuedRows.map((row) => inlineText(row[1])).join('');
+    expect(reconstructed).toBe(value);
+    expect(continuedRows.length).toBeGreaterThan(1);
+    expect(plan.optimizations.some((item) => item.kind === 'table-row-continuation')).toBe(true);
+  });
+
+  it('将亚像素测量取整为稳定指纹，避免重复分页', () => {
+    const first: BlockMeasurements = { blocks: { a: { outerHeight: 100.04 } }, continuationLabelHeight: 35.02 };
+    const second: BlockMeasurements = { blocks: { a: { outerHeight: 100.03 } }, continuationLabelHeight: 35.04 };
+    expect(measurementFingerprint(first)).toBe(measurementFingerprint(second));
   });
 });
 

@@ -4,6 +4,7 @@ coverage/
 playwright-report/
 test-results/
 .vite/
+.cache/
 .env
 .env.*
 !.env.example
@@ -12,3 +13,9 @@ test-results/
 .idea/
 .vscode/*.local
 .DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local OpenSpec workflow metadata
+openspec/
+.agents/

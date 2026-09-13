@@ -31,6 +31,28 @@
   grid-template-columns: repeat(var(--preview-columns, 2), var(--preview-card-width));
 }
 
+.auto-layout-summary {
+  flex: none;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border: 1px solid #d8d1c8;
+  border-radius: 9px;
+  color: #625c55;
+  background: rgba(255, 254, 250, .82);
+  font-size: 11px;
+}
+
+.auto-layout-summary summary { cursor: pointer; color: #765248; font-weight: 780; }
+.auto-layout-summary ul { display: grid; gap: 7px; margin: 9px 0 0; padding: 9px 0 0; border-top: 1px solid #e5ded5; list-style: none; }
+.auto-layout-summary li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.auto-layout-summary button { flex: none; min-height: 26px; padding: 0 8px; border: 1px solid #d5b7ae; border-radius: 6px; color: #94473c; background: #fff5f1; font-size: 10px; font-weight: 760; }
+.auto-layout-summary button:hover { border-color: #c96a5b; background: #ffebe5; }
+
+:root[data-ui-theme="dark"] .auto-layout-summary { color: #c6c0da; border-color: #474269; background: #24233c; }
+:root[data-ui-theme="dark"] .auto-layout-summary summary { color: #e0dcff; }
+:root[data-ui-theme="dark"] .auto-layout-summary ul { border-color: #474269; }
+:root[data-ui-theme="dark"] .auto-layout-summary button { color: #ffd2ca; border-color: #754a57; background: #3c2636; }
+
 /* The dark workspace follows CardCraft's deep purple surface hierarchy:
  * violet accents sit over #0f0f17 / #1a1a2e, while exported cards stay light. */
 :root[data-ui-theme="dark"] {

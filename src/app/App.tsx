@@ -92,8 +92,10 @@ export function App() {
     cover,
     inferredTitle,
     invalidateLayout,
+    layoutReady,
     pagePlan,
     titleSource,
+    undoTableCompact,
   } = useCardLayout({
     markdown,
     config,
@@ -129,6 +131,7 @@ export function App() {
     config,
     filename: articleName,
     cardRefs,
+    layoutReady,
   });
   const {
     addImages,
@@ -421,6 +424,7 @@ export function App() {
             setActivePane("settings");
             setMobilePane("settings");
           }}
+          onUndoTableCompact={undoTableCompact}
           onCardRef={(pageId, node) => {
             cardRefs.current[pageId] = node;
           }}

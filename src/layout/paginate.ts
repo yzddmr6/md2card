@@ -1,9 +1,16 @@
-import type { ArticleDocument, Block, Diagnostic, LayoutConfig, PageCover, PageFragment, PagePlan, PagePlanPage } from '../domain/document';
+import type { ArticleDocument, AutoLayoutOptimization, Block, BlockMeasurements, Diagnostic, Inline, LayoutConfig, PageCover, PageFragment, PagePlan, PagePlanPage, TableVariantMeasurement } from '../domain/document';
 import { canvasHeight, cardBottomPadding } from '../domain/card-metrics';
 import { inlineText } from '../parser/parse-markdown';
 
 const CONTENT_SAFETY_BUFFER = 53;
 const PAGE_NUMBER_HEIGHT = 35;
+const LAYOUT_ROUNDING_BUFFER = 1.5;
+
+type MeasurementInput = BlockMeasurements | Record<string, number>;
+
+function isStructuredMeasurements(measurements: MeasurementInput): measurements is BlockMeasurements {
+  return 'blocks' in measurements && 'continuationLabelHeight' in measurements;
+}
 
 const DENSITY_FACTOR: Record<LayoutConfig['density'], number> = {
   relaxed: 1.14,
@@ -48,12 +55,169 @@ function fallbackHeight(block: Block, config: LayoutConfig): number {
   }
 }
 
-function measuredHeight(block: Block, config: LayoutConfig, measurements: Record<string, number>): number {
+function measuredHeight(block: Block, config: LayoutConfig, measurements: MeasurementInput): number {
+  if (isStructuredMeasurements(measurements)) return measurements.blocks[block.id]?.outerHeight ?? fallbackHeight(block, config);
   return measurements[block.id] ?? fallbackHeight(block, config);
 }
 
 function cloneBlock(block: Block, id: string): Block {
   return { ...block, id } as Block;
+}
+
+function inlineLength(node: Inline): number {
+  if (node.kind === 'break') return 1;
+  if ('value' in node) return node.value.length;
+  return node.children.reduce((sum, child) => sum + inlineLength(child), 0);
+}
+
+function sliceInlineNode(node: Inline, start: number, end: number): Inline | undefined {
+  const length = inlineLength(node);
+  if (end <= 0 || start >= length || start >= end) return undefined;
+  if (node.kind === 'break') return start <= 0 && end > 0 ? node : undefined;
+  if ('value' in node) return { ...node, value: node.value.slice(Math.max(0, start), Math.min(length, end)) } as Inline;
+  let offset = 0;
+  const children = node.children.flatMap((child) => {
+    const childLength = inlineLength(child);
+    const sliced = sliceInlineNode(child, start - offset, end - offset);
+    offset += childLength;
+    return sliced ? [sliced] : [];
+  });
+  return children.length ? { ...node, children } as Inline : undefined;
+}
+
+export function sliceInlineNodes(nodes: Inline[], start: number, end: number): Inline[] {
+  let offset = 0;
+  return nodes.flatMap((node) => {
+    const length = inlineLength(node);
+    const sliced = sliceInlineNode(node, start - offset, end - offset);
+    offset += length;
+    return sliced ? [sliced] : [];
+  });
+}
+
+function splitCell(nodes: Inline[], part: number, total: number): Inline[] {
+  const length = nodes.reduce((sum, node) => sum + inlineLength(node), 0);
+  if (!length) return [];
+  const start = Math.floor(length * part / total);
+  const end = Math.floor(length * (part + 1) / total);
+  return sliceInlineNodes(nodes, start, Math.max(start + 1, end));
+}
+
+type MeasuredTableRow = {
+  row: Inline[][];
+  sourceRowIndex: number;
+  height: number;
+  continued: boolean;
+};
+
+function splitMeasuredTable(
+  block: Extract<Block, { kind: 'table' }>,
+  normal: TableVariantMeasurement,
+  compact: TableVariantMeasurement,
+  available: number,
+  continuationLabelHeight: number,
+  compactSuppressed: boolean,
+  diagnostics: Diagnostic[],
+  optimizations: AutoLayoutOptimization[],
+): PageFragment[] {
+  if (normal.outerHeight <= available) return [{ id: block.id, sourceId: block.id, block }];
+
+  const capacityForRows = (variant: TableVariantMeasurement) => Math.max(1,
+    available - variant.headerHeight - variant.frameExtraHeight - variant.captionHeight - continuationLabelHeight - LAYOUT_ROUNDING_BUFFER,
+  );
+  const normalRowCapacity = capacityForRows(normal);
+  const needsCompact = normal.rowHeights.some((height) => height > normalRowCapacity);
+  const mode = needsCompact && !compactSuppressed ? 'compact' as const : 'normal' as const;
+  const variant = mode === 'compact' ? compact : normal;
+  const rowCapacity = capacityForRows(variant);
+
+  if (mode === 'compact') {
+    optimizations.push({
+      id: `${block.id}-compact`,
+      blockId: block.id,
+      kind: 'table-compact',
+      message: '单行超过空卡容量，已仅将该表格压缩为 18px 紧凑排版。',
+      reversible: true,
+    });
+  }
+
+  const measuredRows: MeasuredTableRow[] = [];
+  const sourceRows = block.rows.slice(1);
+  sourceRows.forEach((row, rowIndex) => {
+    const height = variant.rowHeights[rowIndex] ?? Math.max(44, variant.outerHeight / Math.max(1, sourceRows.length));
+    if (height <= rowCapacity) {
+      measuredRows.push({ row, sourceRowIndex: rowIndex, height, continued: false });
+      return;
+    }
+    const partCount = Math.max(2, Math.ceil(height / Math.max(1, rowCapacity * .55)));
+    for (let part = 0; part < partCount; part += 1) {
+      measuredRows.push({
+        row: row.map((cell) => splitCell(cell, part, partCount)),
+        sourceRowIndex: rowIndex,
+        height: Math.min(rowCapacity - LAYOUT_ROUNDING_BUFFER, Math.max(36, height / partCount + 24)),
+        continued: part > 0,
+      });
+    }
+    optimizations.push({
+      id: `${block.id}-row-${rowIndex}-continued`,
+      blockId: block.id,
+      kind: 'table-row-continuation',
+      message: `第 ${rowIndex + 1} 个数据行在${mode === 'compact' ? '紧凑' : '当前'}排版下仍超高，已无损续行。`,
+      reversible: false,
+    });
+  });
+
+  const fixedHeight = variant.headerHeight + variant.frameExtraHeight + continuationLabelHeight;
+  const groups: MeasuredTableRow[][] = [];
+  let current: MeasuredTableRow[] = [];
+  let used = fixedHeight + variant.captionHeight;
+  for (const row of measuredRows) {
+    if (current.length && used + row.height > available - LAYOUT_ROUNDING_BUFFER) {
+      groups.push(current);
+      current = [];
+      used = fixedHeight + variant.captionHeight;
+    }
+    current.push(row);
+    used += row.height;
+  }
+  if (current.length) groups.push(current);
+
+  const total = groups.length;
+  const fragments = groups.map((rows, index) => {
+    const isLast = index === total - 1;
+    const fragmentBlock = cloneBlock({
+      ...block,
+      rows: [block.rows[0], ...rows.map((item) => item.row)],
+      caption: isLast ? block.caption : undefined,
+      continuedRows: rows.map((item) => item.continued),
+    }, `${block.id}-table-${index}`) as Extract<Block, { kind: 'table' }>;
+    const measuredHeight = variant.headerHeight
+      + variant.frameExtraHeight
+      + rows.reduce((sum, item) => sum + item.height, 0)
+      + (isLast ? variant.captionHeight : 0)
+      + (total > 1 ? continuationLabelHeight : 0);
+    return {
+      id: fragmentBlock.id,
+      sourceId: block.id,
+      block: fragmentBlock,
+      continuation: total > 1 ? { index: index + 1, total, label: `表格续 ${index + 1}/${total}` } : undefined,
+      tableLayout: { mode, measuredHeight, sourceRowIndices: rows.map((item) => item.sourceRowIndex) },
+    } satisfies PageFragment;
+  });
+
+  if (fragments.length > 1) {
+    optimizations.push({
+      id: `${block.id}-split`,
+      blockId: block.id,
+      kind: 'table-split',
+      message: `已按真实行高拆为 ${fragments.length} 个表格片段并重复表头。`,
+      reversible: false,
+    });
+  }
+  if (compactSuppressed && needsCompact) {
+    diagnostics.push({ level: 'warning', message: '该表格的自动紧凑已撤销；如仍溢出，导出前检查会定位具体页面。', blockId: block.id });
+  }
+  return fragments;
 }
 
 function splitText(text: string, maxCharacters: number): string[] {
@@ -146,11 +310,14 @@ function splitOversizeBlock(
   return [{ id: block.id, sourceId: block.id, block }];
 }
 
-function fragmentHeight(fragment: PageFragment, config: LayoutConfig, measurements: Record<string, number>): number {
-  const base = measurements[fragment.id] ?? measurements[fragment.sourceId] ?? fallbackHeight(fragment.block, config);
+function fragmentHeight(fragment: PageFragment, config: LayoutConfig, measurements: MeasurementInput): number {
+  if (fragment.tableLayout) return fragment.tableLayout.measuredHeight;
+  const base = isStructuredMeasurements(measurements)
+    ? measurements.blocks[fragment.id]?.outerHeight ?? measurements.blocks[fragment.sourceId]?.outerHeight ?? fallbackHeight(fragment.block, config)
+    : measurements[fragment.id] ?? measurements[fragment.sourceId] ?? fallbackHeight(fragment.block, config);
   if (!fragment.continuation) return base;
   if (fragment.block.kind === 'code') return 78 + fragment.block.value.split('\n').length * 35;
-  if (fragment.block.kind === 'table') return 92 + fragment.block.rows.length * 52;
+  if (fragment.block.kind === 'table') return base;
   return base;
 }
 
@@ -201,7 +368,7 @@ function headingClusterHeight(
   fragments: PageFragment[],
   headingIndex: number,
   config: LayoutConfig,
-  measurements: Record<string, number>,
+  measurements: MeasurementInput,
   capacity: number,
 ): number {
   const heading = fragments[headingIndex];
@@ -244,17 +411,34 @@ function headingClusterHeight(
 export function createPagePlan(
   article: ArticleDocument,
   config: LayoutConfig,
-  measurements: Record<string, number>,
+  measurements: MeasurementInput,
   cover?: PageCover,
+  suppressedCompactTableIds: ReadonlySet<string> = new Set(),
 ): PagePlan {
   const diagnostics: Diagnostic[] = [...article.diagnostics];
+  const optimizations: AutoLayoutOptimization[] = [];
   // Density changes rendered block heights, not the physical height of a
   // 1080px card. Applying its fallback factor here would overfill relaxed
   // cards after DOM measurement has produced the real block sizes.
   const capacity = contentCapacity(config);
-  const expanded = article.blocks.flatMap((block) =>
-    splitOversizeBlock(block, measuredHeight(block, config, measurements), capacity * 0.92, diagnostics),
-  );
+  const expanded = article.blocks.flatMap((block) => {
+    const tableMeasurement = block.kind === 'table' && isStructuredMeasurements(measurements)
+      ? measurements.blocks[block.id]?.table
+      : undefined;
+    if (block.kind === 'table' && tableMeasurement) {
+      return splitMeasuredTable(
+        block,
+        tableMeasurement.normal,
+        tableMeasurement.compact,
+        capacity - LAYOUT_ROUNDING_BUFFER,
+        measurements.continuationLabelHeight,
+        suppressedCompactTableIds.has(block.id),
+        diagnostics,
+        optimizations,
+      );
+    }
+    return splitOversizeBlock(block, measuredHeight(block, config, measurements), capacity * 0.92, diagnostics);
+  });
 
   const pages: PagePlanPage[] = [];
   if (cover?.mode === 'standalone') {
@@ -262,7 +446,11 @@ export function createPagePlan(
   }
   let current: PageFragment[] = [];
   let currentCover = cover?.mode === 'integrated' ? cover : undefined;
-  let used = currentCover ? (measurements[currentCover.id] ?? fallbackCoverHeight(currentCover, config)) : 0;
+  let used = currentCover ? (
+    isStructuredMeasurements(measurements)
+      ? measurements.blocks[currentCover.id]?.outerHeight ?? fallbackCoverHeight(currentCover, config)
+      : measurements[currentCover.id] ?? fallbackCoverHeight(currentCover, config)
+  ) : 0;
   let section = '';
 
   const flush = () => {
@@ -328,5 +516,5 @@ export function createPagePlan(
   if (sparsePages.length) {
     diagnostics.push({ level: 'info', message: `${sparsePages.length} 个中间页留白较多；可切换“紧凑”或使用手动分页微调。` });
   }
-  return { pages, diagnostics };
+  return { pages, diagnostics, optimizations };
 }

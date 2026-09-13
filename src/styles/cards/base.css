@@ -303,6 +303,34 @@
   line-height: 1.48;
 }
 
+.card-page .table-card.table-mode-compact .table-frame,
+.measure-stage .table-card.table-mode-compact .table-frame {
+  --table-font-size: 18px !important;
+  line-height: 1.4;
+}
+
+.card-page .table-card.table-mode-compact .table-frame th,
+.card-page .table-card.table-mode-compact .table-frame td,
+.measure-stage .table-card.table-mode-compact .table-frame th,
+.measure-stage .table-card.table-mode-compact .table-frame td {
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.table-row-continuation {
+  display: inline-block;
+  margin-right: .35em;
+  padding: .05em .34em;
+  border: 1px solid var(--theme-outline-variant);
+  border-radius: var(--shape-technical);
+  color: var(--theme-primary);
+  background: var(--theme-primary-container);
+  font-size: .78em;
+  font-weight: 760;
+  vertical-align: .08em;
+}
+
 .card-page .table-frame th,
 .card-page .table-frame td,
 .measure-stage .table-frame th,

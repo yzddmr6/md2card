@@ -18,6 +18,7 @@ export function PreviewPane({
   hasExportErrors,
   onSelectColumns,
   onOpenSettings,
+  onUndoTableCompact,
   onCardRef,
 }: {
   activeOnMobile: boolean;
@@ -33,6 +34,7 @@ export function PreviewPane({
   hasExportErrors: boolean;
   onSelectColumns: (columns: PreviewColumns) => void;
   onOpenSettings: () => void;
+  onUndoTableCompact: (blockId: string) => void;
   onCardRef: (pageId: string, node: HTMLElement | null) => void;
 }) {
   return (
@@ -80,6 +82,19 @@ export function PreviewPane({
           )}
         </div>
       </div>
+      {pagePlan.optimizations.length > 0 && (
+        <details class="auto-layout-summary">
+          <summary>已自动排版 {new Set(pagePlan.optimizations.map((item) => item.blockId)).size} 个表格</summary>
+          <ul>
+            {pagePlan.optimizations.map((item) => (
+              <li key={item.id}>
+                <span>{item.message}</span>
+                {item.reversible && <button type="button" onClick={() => onUndoTableCompact(item.blockId)}>撤销紧凑</button>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       <div class="preview-scroll" style={previewStyle}>
         {pagePlan.pages.map((page) => (
           <div key={page.id} class="preview-frame">

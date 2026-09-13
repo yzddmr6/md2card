@@ -20,9 +20,9 @@ export const CardPage = forwardRef<HTMLElement, {
       <main class={`card-content${standaloneCover ? ' cover-only' : ''}`}>
         {page.cover && <CardCover cover={page.cover} />}
         {page.fragments.map((fragment) => (
-          <section key={fragment.id} class="card-fragment" style={fragment.beforeSpacing ? { marginTop: `${fragment.beforeSpacing}px` } : undefined}>
+          <section key={fragment.id} class="card-fragment" data-block-kind={fragment.block.kind} data-source-id={fragment.sourceId} style={fragment.beforeSpacing ? { marginTop: `${fragment.beforeSpacing}px` } : undefined}>
             {fragment.continuation && <div class="continuation-label">{fragment.continuation.label}</div>}
-            <BlockView block={fragment.block} config={config} resources={resources} />
+            <BlockView block={fragment.block} config={config} resources={resources} tableMode={fragment.tableLayout?.mode} />
           </section>
         ))}
       </main>
