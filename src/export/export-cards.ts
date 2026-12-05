@@ -16,6 +16,18 @@ function download(blob: Blob, name: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
+/** Shared by the interactive download and the headless file exporter. */
+export async function renderCardPng(card: HTMLElement, pixelRatio: 1 | 2, fontEmbedCSS: string): Promise<Uint8Array> {
+  const blob = await toBlob(card, {
+    cacheBust: false, fontEmbedCSS, pixelRatio, backgroundColor: '#fbfaf7',
+    width: card.offsetWidth, height: card.offsetHeight,
+  });
+  if (!blob || blob.type !== 'image/png') throw new Error('卡片没有生成真实 PNG。');
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (!isPng(bytes)) throw new Error('卡片文件头不是 PNG。');
+  return bytes;
+}
+
 export async function exportCards({
   cards,
   filename,
@@ -40,19 +52,7 @@ export async function exportCards({
   const files: Record<string, Uint8Array> = {};
   for (let index = 0; index < cards.length; index += 1) {
     const card = cards[index];
-    const blob = await toBlob(card, {
-      // A cache-busting query string makes browser-created blob: image URLs
-      // invalid. Local imported images are already immutable object URLs.
-      cacheBust: false,
-      fontEmbedCSS,
-      pixelRatio,
-      backgroundColor: '#fbfaf7',
-      width: card.offsetWidth,
-      height: card.offsetHeight,
-    });
-    if (!blob || blob.type !== 'image/png') throw new Error(`第 ${index + 1} 张卡片没有生成真实 PNG。`);
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    if (!isPng(bytes)) throw new Error(`第 ${index + 1} 张卡片的文件头不是 PNG，已取消下载。`);
+    const bytes = await renderCardPng(card, pixelRatio, fontEmbedCSS);
     files[`${String(index + 1).padStart(2, '0')}.png`] = bytes;
     onProgress(index + 1, cards.length);
     // Yield after each bitmap so a long article keeps the page responsive.

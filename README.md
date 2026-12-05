@@ -64,9 +64,32 @@ examples/
 
 样例覆盖 H1 / H2 / H3、中文与英文混排、三张本地图片、行内与展示公式、宽表、长表、Python / TypeScript 代码、嵌套列表、长 URL、引用和显式分页。详见 [示例说明](./examples/README.md)。
 
-### 本地运行
+## 本地运行
+
+### AI / CLI 后台导出
+
+安装依赖后，直接使用系统已有 Chrome 在后台生成图片，无窗口、无需操作编辑器或等待浏览器下载：
+
+```powershell
+node scripts/export.mjs --input "D:/文章.md" --output "D:/输出/文章"
+node scripts/export.mjs --input "D:/05.md" --input "D:/06.md" --output "D:/输出"
+node scripts/export.mjs --input "D:/文章.md" --output "D:/输出/高清" --set exportScale=2 --set showPageNumber=false
+```
+
+也支持 `npm run export -- --input ... --output ...`。AI需要纯JSON结果时建议直接调用 `node scripts/export.mjs`。
+
+- 使用 `presets/default.json` 固定默认排版；`--config settings.json` 覆盖默认，重复 `--set key=value` 再覆盖单项。配置字段见 `src/domain/document.ts`；未知字段和越界值会报错。
+- `--title` 设置单篇文章名；`--chrome` 或 `MD2CARD_CHROME` 指定系统Chrome路径；`--timeout` 指定每篇超时秒数（默认180）。不会下载额外Chromium，不访问用户Chrome profile或草稿。
+- 单篇输出目录直接包含编号PNG、`cards.zip` 和 `conversion.json`；批量以文章文件名分子目录。同名目标和已存在目录会拒绝覆盖。
+- 图片、字体、分页和PNG校验全部通过后才交付最终目录；进度写入stderr，结果/错误JSON写入stdout，错误退出码为1。批量中后篇失败时保留并列出已完成篇目。
+- 本地图片默认相对Markdown目录解析；引用父目录附件时用 `--asset-root` 指定授权根目录。远程图片在后台获取，不带浏览器登录信息；图片缺失/403会报错，单图上限20MB。
+- 超过18张会完整输出并警告，不自动删文。Mermaid当前不支持；ASCII仍按代码块排版，导出后需目检对齐和换行。
+
+### 网页编辑器
 
 推荐 Node.js 22 或更高版本。
+
+**Windows 一键启动：** 双击项目目录中的 `start.bat`。首次缺少依赖时会自动安装（需要联网），随后启动本地服务并打开浏览器中的编辑器。使用期间保留命令窗口，按 `Ctrl+C` 停止。默认地址为 `http://127.0.0.1:4312/app/`；端口占用时自动选择下一个可用端口。服务仅供本机访问。
 
 ```bash
 npm install
